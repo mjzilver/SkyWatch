@@ -66,7 +66,7 @@ constructor(
   val player: ExoPlayer =
       createSmbPlayer(
           context,
-          connectionManager.smbClient,
+          { connectionManager.smbClient },
           logger,
       )
 
@@ -220,13 +220,19 @@ constructor(
           }
 
           override fun onPlayerError(playbackException: PlaybackException) {
-            playbackException.handleAsAppError(
-                logger = logger,
-                logMessage = "PLAYER ERROR: ${playbackException.errorCodeName}",
-            ) { appError ->
-              error = appError
-              loading = false
-              controlsVisible = false
+            if (
+                isClosedShareError(playbackException) || isNetworkOrTimeoutError(playbackException)
+            ) {
+              handlePlaybackConnectionError(playbackException)
+            } else {
+              playbackException.handleAsAppError(
+                  logger = logger,
+                  logMessage = "PLAYER ERROR: ${playbackException.errorCodeName}",
+              ) { appError ->
+                error = appError
+                loading = false
+                controlsVisible = false
+              }
             }
           }
         }
@@ -280,22 +286,16 @@ constructor(
         player.playWhenReady = true
         loading = false
       } catch (e: Exception) {
-        e.handleAsAppError(
-            logger = logger,
-            logMessage = "Failed to start playback: ${smbFile.name}",
-        ) { appError ->
-          if (isClosedShareError(e)) {
-            connectionManager.clearFile()
-            connectionManager.clearShare()
-            AppErrorReporter.report(
-                AppErrorEvent.ConnectionLost(
-                    client.server?.name ?: client.server?.ipAddress ?: "server"
-                )
-            )
-          } else {
+        if (isClosedShareError(e) || isNetworkOrTimeoutError(e)) {
+          handlePlaybackConnectionError(e)
+        } else {
+          e.handleAsAppError(
+              logger = logger,
+              logMessage = "Failed to start playback: ${smbFile.name}",
+          ) { appError ->
             error = appError
+            loading = false
           }
-          loading = false
         }
       }
     }
@@ -425,12 +425,75 @@ constructor(
     } else {
       viewModelScope.launch {
         try {
-          client?.ensureConnected()
           player.play()
         } catch (e: Exception) {
-          logger.error("Failed to reconnect SMB", e)
+          logger.error("Failed to play", e)
+          handlePlaybackConnectionError(e)
         }
       }
+    }
+  }
+
+  private fun isNetworkOrTimeoutError(throwable: Throwable): Boolean {
+    if (throwable is PlaybackException) {
+      when (throwable.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+        PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+        PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> return true
+      }
+    }
+    return isClosedShareError(throwable)
+  }
+
+  private fun handlePlaybackConnectionError(exception: Throwable) {
+    logger.warn("Handling playback connection error: ${exception.message}")
+    viewModelScope.launch {
+      loading = true
+      val reconnected = connectionManager.reconnect()
+      if (reconnected) {
+        try {
+          val client = connectionManager.smbClient
+          val share = shareName
+          val smbFile = file
+          if (client != null && share != null && smbFile != null) {
+            val currentPos = player.currentPosition.coerceAtLeast(0L)
+            val mediaItem =
+                prepareSmbMediaItem(
+                    context = context,
+                    smbClient = client,
+                    shareName = share.name,
+                    path = smbFile.path,
+                    logger = logger,
+                )
+            player.setMediaItem(mediaItem)
+            player.prepare()
+            if (currentPos > 0L) {
+              player.seekTo(currentPos)
+            }
+            player.playWhenReady = true
+            loading = false
+            error = null
+            return@launch
+          }
+        } catch (e: Exception) {
+          logger.error("Failed to re-prepare media after reconnect", e)
+        }
+      }
+
+      // If reconnection or re-preparation failed completely, go back to main menu
+      loading = false
+      connectionManager.clearFile()
+      connectionManager.clearShare()
+      AppErrorReporter.report(
+          AppErrorEvent.ConnectionLost(
+              connectionManager.selectedServer?.name
+                  ?: connectionManager.selectedServer?.ipAddress
+                  ?: "server"
+          )
+      )
     }
   }
 

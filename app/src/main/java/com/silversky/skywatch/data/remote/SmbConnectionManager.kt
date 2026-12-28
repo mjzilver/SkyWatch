@@ -59,6 +59,9 @@ constructor(
   var smbClient by mutableStateOf<SmbClient?>(null)
     private set
 
+  var currentSavedServer by mutableStateOf<SavedServer?>(null)
+    private set
+
   var selectedServer by mutableStateOf<SmbServer?>(null)
     private set
 
@@ -78,6 +81,7 @@ constructor(
       withContext(Dispatchers.IO) {
         if (_connectionState.value is ConnectionState.Connecting) return@withContext
 
+        currentSavedServer = savedServer
         disconnect()
         _connectionState.value = ConnectionState.Connecting
 
@@ -109,6 +113,42 @@ constructor(
           logger.error("Failed to connect to ${savedServer.server.ipAddress}", e)
           client.close()
           _connectionState.value = ConnectionState.Error(e.message ?: "Connection failed")
+        }
+      }
+
+  suspend fun reconnect(): Boolean =
+      withContext(Dispatchers.IO) {
+        val saved = currentSavedServer ?: return@withContext false
+        try {
+          disconnect()
+          _connectionState.value = ConnectionState.Connecting
+
+          val client =
+              SmbClient(
+                  logger = logger,
+                  onConnectionLost = { serverName ->
+                    AppErrorReporter.report(AppErrorEvent.ConnectionLost(serverName))
+                  },
+              )
+          if (saved.isGuest) {
+            client.connectAsGuest(server = saved.server)
+          } else {
+            client.connect(
+                server = saved.server,
+                username = saved.username,
+                password = saved.password,
+            )
+          }
+
+          smbClient = client
+          selectedServer = saved.server
+          _connectionState.value = ConnectionState.Connected(client, saved.server)
+          true
+        } catch (e: Exception) {
+          logger.error("Failed to reconnect with fresh connection", e)
+          disconnect()
+          _connectionState.value = ConnectionState.Error(e.message ?: "Reconnection failed")
+          false
         }
       }
 

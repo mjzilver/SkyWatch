@@ -111,15 +111,15 @@ suspend fun prepareSmbMediaItem(
 @OptIn(UnstableApi::class)
 fun createSmbPlayer(
     context: Context,
-    smbClient: SmbClient?,
+    smbClientProvider: () -> SmbClient?,
     logger: Logger,
 ): ExoPlayer {
-  if (smbClient == null) {
+  if (smbClientProvider() == null) {
     return ExoPlayer.Builder(context).build()
   }
 
   val trackSelector = DefaultTrackSelector(context)
-  val smbDataSourceFactory = SmbDataSourceFactory(smbClient, logger)
+  val smbDataSourceFactory = SmbDataSourceFactory(smbClientProvider, logger)
 
   val loadControl =
       DefaultLoadControl.Builder()

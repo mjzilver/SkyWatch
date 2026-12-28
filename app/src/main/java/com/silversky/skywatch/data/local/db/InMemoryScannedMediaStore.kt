@@ -1,5 +1,6 @@
 package com.silversky.skywatch.data.local.db
 
+@Suppress("unused")
 class InMemoryScannedMediaStore : ScannedMediaStore {
 
   private val data = mutableMapOf<String, List<ScannedMediaEntity>>()

@@ -7,14 +7,15 @@ import com.silversky.core.smb.SmbClient
 
 @UnstableApi
 class SmbDataSourceFactory(
-    private val smbClient: SmbClient,
+    private val smbClientProvider: () -> SmbClient?,
     private val logger: Logger,
 ) : DataSource.Factory {
 
   override fun createDataSource(): DataSource {
+    val client = smbClientProvider() ?: throw IllegalStateException("SmbClient is not connected")
     val dataSource =
         SmbDataSource(
-            smbClient = smbClient,
+            smbClient = client,
             logger = logger,
         )
     return dataSource
